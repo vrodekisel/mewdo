@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "to-do-widget",
+  "productName": "mewdo",
   "version": "0.1.0",
   "identifier": "com.todo-widget.desktop",
   "build": {
@@ -12,9 +12,29 @@
   "app": {
     "windows": [
       {
-        "title": "to-do-widget",
+        "label": "main",
+        "create": false,
+        "title": "mewdo",
+        "decorations": false,
+        "minWidth": 320,
+        "minHeight": 300,
         "width": 800,
         "height": 600
+      },
+      {
+        "label": "widget",
+        "create": false,
+        "title": "mewdo",
+        "decorations": false,
+        "width": 390,
+        "height": 460,
+        "minimizable": false,
+        "maximizable": false,
+        "visible": false,
+        "resizable": true,
+        "minWidth": 260,
+        "minHeight": 240,
+        "skipTaskbar": true
       }
     ],
     "security": {
