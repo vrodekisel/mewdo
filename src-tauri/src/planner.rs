@@ -1,3 +1,4 @@
+pub(crate) mod reminders;
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,8 @@ pub(crate) enum Theme {
 #[derive(Default, Serialize, Deserialize)]
 struct Planner {
     #[serde(default)]
+    notifications: reminders::Settings,
+    #[serde(default)]
     theme: Theme,
     next_id: Id,
     tasks: Vec<Task>,
@@ -59,6 +62,7 @@ struct Planner {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Task {
+    time: Option<NaiveTime>,
     id: Id,
     title: String,
     done: bool,
@@ -83,6 +87,8 @@ struct Daily {
 
 #[derive(Serialize, Deserialize)]
 struct Event {
+    time: Option<NaiveTime>,
+    reminder: Option<u16>,
     id: Id,
     title: String,
     description: String,
@@ -107,7 +113,11 @@ pub(crate) enum Change {
     SetTheme {
         theme: Theme,
     },
+    SetNotifications {
+        settings: reminders::Settings,
+    },
     EditTask {
+        time: Option<NaiveTime>,
         id: Id,
         title: String,
         deadline: Option<NaiveDate>,
@@ -173,11 +183,15 @@ pub(crate) enum Change {
         text: String,
     },
     AddEvent {
+        time: Option<NaiveTime>,
+        reminder: Option<u16>,
         title: String,
         description: String,
         date: NaiveDate,
     },
     EditEvent {
+        time: Option<NaiveTime>,
+        reminder: Option<u16>,
         id: Id,
         title: String,
         description: String,
@@ -272,7 +286,9 @@ impl Planner {
                 });
             }
             RenameTask { id, title: value } => self.task(id)?.title = title(value)?,
+            SetNotifications { settings } => self.notifications = settings,
             EditTask {
+                time,
                 id,
                 title: value,
                 deadline,
@@ -301,13 +317,20 @@ impl Planner {
                 let task = self.task(id)?;
                 task.title = name;
                 task.deadline = deadline;
+                task.time = deadline.and(time);
                 task.expanded = expanded && !updated.is_empty();
                 if !updated.is_empty() {
                     task.done = updated.iter().all(|step| step.done);
                 }
                 task.steps = updated;
             }
-            SetDeadline { id, deadline } => self.task(id)?.deadline = deadline,
+            SetDeadline { id, deadline } => {
+                let task = self.task(id)?;
+                task.deadline = deadline;
+                if deadline.is_none() {
+                    task.time = None;
+                }
+            }
             SetTaskDone { id, done } => {
                 let task = self.task(id)?;
                 task.done = done;
@@ -360,13 +383,18 @@ impl Planner {
                 title: value,
                 description,
                 date,
+                time,
+                reminder,
             } => {
+                let reminder = reminders::validate(time, reminder)?;
                 let id = self.allocate();
                 self.events.push(Event {
                     id,
                     title: title(value)?,
                     description,
                     date,
+                    time,
+                    reminder,
                 });
             }
             EditEvent {
@@ -374,13 +402,18 @@ impl Planner {
                 title: value,
                 description,
                 date,
+                time,
+                reminder,
             } => {
+                let reminder = reminders::validate(time, reminder)?;
                 let event = find(&mut self.events, |e| e.id == id)?;
                 *event = Event {
                     id,
                     title: title(value)?,
                     description,
                     date,
+                    time,
+                    reminder,
                 };
             }
             DeleteEvent { id, confirmed } => remove(&mut self.events, confirmed, |e| e.id == id)?,
@@ -408,12 +441,25 @@ impl Planner {
                 Sort::Deadline => task.deadline,
                 Sort::Newest => None,
             };
-            (task.done, date.is_none(), date, Reverse(task.id))
+            (
+                task.done,
+                date.is_none(),
+                date,
+                date.and(task.time).is_none(),
+                date.and(task.time),
+                Reverse(task.id),
+            )
         });
         self.notes.sort_by_key(|note| Reverse(note.id));
         self.events.sort_by_key(|event| {
             let days = (event.date - today).num_days();
-            (days < 0, days.abs(), event.id)
+            (
+                days < 0,
+                days.abs(),
+                event.time.is_none(),
+                event.time,
+                event.id,
+            )
         });
         self.daily.sort_by_key(|item| (item.done, Reverse(item.id)));
         let mut data = serde_json::to_value(&self).map_err(error)?;
@@ -453,7 +499,7 @@ impl Database {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS planner (
             id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL
-        )",
+        ); CREATE TABLE IF NOT EXISTS sent (key TEXT PRIMARY KEY, day TEXT NOT NULL)",
         )
         .map_err(error)?;
         db.execute(
@@ -499,12 +545,15 @@ pub fn initialize(app: &App) -> Result<()> {
     let handle = app.handle().clone();
     // Re-read on minute boundaries, including the first tick after sleep.
     std::thread::spawn(move || {
-        let mut minute = Local::now().timestamp() / 60;
+        let mut minute = -1;
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let current = Local::now().timestamp() / 60;
             if minute != current {
                 minute = current;
+                if let Err(err) = reminders::tick(&handle) {
+                    eprintln!("Reminder failed: {err}");
+                }
                 if !handle.webview_windows().is_empty() {
                     let _ = handle.emit("planner-clock", ());
                 }

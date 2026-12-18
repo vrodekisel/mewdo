@@ -162,6 +162,8 @@ fn events_survive_legacy_data_and_follow_calendar_days() {
                 title: "New".into(),
                 description: String::new(),
                 date: tomorrow,
+                time: None,
+                reminder: None,
             },
             at("23:59"),
         )

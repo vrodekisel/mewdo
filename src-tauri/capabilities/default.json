@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capabilities for both application windows",
-  "windows": ["main", "widget"],
+  "windows": ["main", "widget", "reminder", "preview"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

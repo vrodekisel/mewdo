@@ -17,6 +17,10 @@ export type Preferences = {
   language: "ru" | "en";
   theme: keyof typeof themes;
   reset_time: string;
+  notifications: {
+    enabled: boolean; deadlines: boolean; events: boolean; daily: boolean;
+    pause_fullscreen: boolean; summary_time: string; daily_time: string;
+  };
 };
 
 const edges = ["North", "South", "West", "East", "NorthWest", "NorthEast", "SouthWest", "SouthEast"] as const;
@@ -45,6 +49,21 @@ function PreferencesPage({data, t, change, back}: {
     }
   }
 
+  const prefs = data.notifications;
+  const [previewError, setPreviewError] = useState(false);
+  function update(patch: Partial<typeof prefs>) {
+    return change("set_notifications", {settings:{...prefs,...patch}});
+  }
+  function option(key: "enabled"|"deadlines"|"events"|"daily"|"pause_fullscreen", text:string) {
+    return <label><input type="checkbox" checked={prefs[key]}
+      onChange={e => update({[key]:e.target.checked})}/>{text}</label>;
+  }
+  function clock(key:"summary_time"|"daily_time", text:string) {
+    return <label className="row">{text}
+      <input type="time" value={prefs[key].slice(0,5)}
+        onChange={e => e.target.value && update({[key]:e.target.value + ":00"})}/>
+    </label>;
+  }
   return <main className="preferences">
     <button className="back" onClick={back}><ArrowLeft/>{t("настройки","settings")}</button>
     <article className="row">
@@ -72,6 +91,22 @@ function PreferencesPage({data, t, change, back}: {
       <label><input type="checkbox" disabled={startup === undefined} checked={startup ?? false}
         onChange={e => toggle(e.target.checked)}/>{t("запускать вместе с windows","start with windows")}</label>
       {failed && <p role="alert">{t("проверьте автономную сборку mewdo","check the standalone build of mewdo")}</p>}
+    </article>
+    <article>
+      {option("enabled", t("уведомления","notifications"))}
+      {prefs.enabled && <>
+        {option("deadlines",t("дедлайны и просроченные задачи","deadlines and overdue tasks"))}
+        {option("events",t("события","events"))}
+        {(prefs.deadlines || prefs.events) && clock("summary_time", t("время сводки","summary time"))}
+        {option("daily",t("что на сегодня?","what’s on for today?"))}
+        {prefs.daily && clock("daily_time",t("время напоминания","daily reminder time"))}
+        {option("pause_fullscreen",t("скрывать в играх и на полном экране","mute during games and full screen"))}
+      </>}
+      <button onClick={async () => {
+        try {await invoke("preview_reminder"); setPreviewError(false);}
+        catch {setPreviewError(true);}
+      }}>{t("проверить уведомление","preview notification")}</button>
+      {previewError && <p role="alert">{t("не удалось показать уведомление","could not display reminder")}</p>}
     </article>
   </main>;
 }
@@ -125,7 +160,6 @@ export function Shell({data, t, change, children, error}: {
     {(windowError || error) && <p role="alert">{error || t("не удалось открыть окно","could not open window")}</p>}
     {settings && data && <PreferencesPage data={data} t={t} change={change} back={() => setSettings(false)}/>}
     <div className="planner" hidden={settings}>{children}</div>
-    <footer aria-hidden><img src={"/"+theme+".png"} draggable={false}/></footer>
     {edges.map(edge => <div key={edge} className={"resize " + edge}
       onMouseDown={e => {if (e.button === 0) void win.startResizeDragging(edge)}}/>)}
   </div>;

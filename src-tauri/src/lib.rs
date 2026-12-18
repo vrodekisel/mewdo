@@ -64,10 +64,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if matches!(window.label(), "reminder" | "preview") {
+                    return;
+                }
                 placement::save(window.app_handle());
                 // Let the current window close normally and release the hidden WebView too.
                 for other in window.app_handle().webview_windows().values() {
-                    if other.label() != window.label() {
+                    if other.label() != window.label()
+                        && !matches!(other.label(), "reminder" | "preview")
+                    {
                         if let Err(error) = other.destroy() {
                             eprintln!("Could not release hidden window: {error}");
                         }
@@ -81,6 +86,7 @@ pub fn run() {
             sync_tray,
             startup_status,
             change_startup,
+            planner::reminders::preview_reminder,
             planner::read_planner,
             planner::update_planner
         ])

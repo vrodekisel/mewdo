@@ -1,18 +1,18 @@
 import { Shell, widget, type Translate, type Preferences } from "./Shell";
-import { Pencil, Plus, X } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { CalendarDays, Pencil, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./App.css";
 
 type Entry = { id: number; title: string; done: boolean };
 type Task = Entry & {
-  deadline: string | null; due_soon: boolean; overdue: boolean;
+  time: string | null; deadline: string | null; due_soon: boolean; overdue: boolean;
   expanded: boolean; percent: number;
   steps: { id: number; label: string; done: boolean }[];
 };
 type CalendarEvent = {
-  id: number; title: string; description: string; date: string;
+  id: number; title: string; description: string; date: string; time: string | null; reminder: number | null;
   tomorrow: boolean; past: boolean;
 };
 type Planner = Preferences & {
@@ -28,6 +28,53 @@ const tabs = {
 };
 type Tab = keyof typeof tabs;
 
+function DateField({t, initial, onChange}: {
+  t: Translate; initial: string; onChange?: (date:string) => void;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
+  const [value, setValue] = useState(initial.split("-").reverse().join("."));
+  const hint = t("дд.мм.гггг", "dd.mm.yyyy");
+  const iso = value.split(".").reverse().join("-");
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(iso) && !iso.startsWith("0000")
+    && Number.isFinite(Date.parse(iso)) && new Date(iso).toISOString().startsWith(iso);
+  const text = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    text.current?.setCustomValidity(value && !valid ? t("введите дату в формате ", "enter a date as ") + hint : "");
+  }, [value, valid, hint, t]);
+  function update(next:string) {
+    next = next.replace(/^(\d{2})(\d{2})(\d{4})$/, "$1.$2.$3");
+    setValue(next);
+    onChange?.(next.split(".").reverse().join("-"));
+  }
+  return <span className="date-field">
+    <input ref={text} type="text" placeholder={hint} required={!onChange}
+      aria-label={onChange ? t("дедлайн","deadline") : t("дата события","event date")}
+      value={value} onChange={e => update(e.target.value)}/>
+    <input type="date" ref={picker} name={onChange ? "deadline" : "date"}
+      tabIndex={-1} aria-hidden="true" value={valid ? iso : ""}
+      onChange={e => update(e.target.value.split("-").reverse().join("."))}/>
+    <button type="button" aria-label={t("открыть календарь","open calendar")}
+      onClick={() => picker.current?.showPicker()}><CalendarDays/></button>
+  </span>;
+}
+
+function EventTime({event,t}: {event?:CalendarEvent; t:Translate}) {
+  const [time,setTime] = useState(event?.time?.slice(0,5) ?? "");
+  return <>
+    <label className="row">{t("начало","start time")}
+      <input type="time" name="time" value={time} onChange={e => setTime(e.target.value)}/>
+    </label>
+    {time && <label className="row">{t("напомнить","remind me")}
+      <select name="reminder" defaultValue={event?.reminder ?? ""}>
+        <option value="">{t("без напоминания","off")}</option>
+        {[15,30,60].map(minutes => <option key={minutes} value={minutes}>
+          {t("за "+minutes+" мин",minutes+" min before")}
+        </option>)}
+      </select>
+    </label>}
+  </>;
+}
+
 function TaskEditor({task, onSave, onCancel, busy, t}: {
   t: Translate;
   task: Task;
@@ -35,6 +82,7 @@ function TaskEditor({task, onSave, onCancel, busy, t}: {
   onCancel: () => void;
   busy: boolean;
 }) {
+  const [deadline,setDeadline] = useState(task.deadline ?? "");
   const [steps, setSteps] = useState(task.steps);
   const [expanded, setExpanded] = useState(task.expanded);
 
@@ -44,7 +92,8 @@ function TaskEditor({task, onSave, onCancel, busy, t}: {
     void onSave({
       id: task.id,
       title: fields.get("title"),
-      deadline: fields.get("deadline") || null,
+      deadline: deadline || null,
+      time: fields.get("time") ? fields.get("time") + ":00" : null,
       expanded,
       steps: steps.map(({id, label}) => ({id: id > 0 ? id : null, label})),
     });
@@ -72,7 +121,8 @@ function TaskEditor({task, onSave, onCancel, busy, t}: {
         {expanded ? t("свернуть","collapse") : t("подписать","label steps")}
       </button>}
     </div>
-    <label>{t("дедлайн","deadline")}<input type="date" name="deadline" defaultValue={task.deadline ?? ""}/></label>
+    <div className="row">{t("дедлайн","deadline")}<DateField t={t} initial={task.deadline ?? ""} onChange={setDeadline}/></div>
+    {deadline && <label>{t("время","time")}<input name="time" type="time" defaultValue={task.time?.slice(0,5)}/></label>}
     <div className="row">
       <button className="primary" disabled={busy}>{t("сохранить","save")}</button>
       <button type="button" disabled={busy} onClick={onCancel}>{t("отмена","cancel")}</button>
@@ -83,6 +133,7 @@ function TaskEditor({task, onSave, onCancel, busy, t}: {
 export default function App() {
   const [data, setData] = useState<Planner>();
   const [tab, setTab] = useState<Tab>("task");
+  const [formVersion, setFormVersion] = useState(0);
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState<number>();
   const t: Translate = (ru, en) => data?.language === "en" ? en : ru;
@@ -136,10 +187,14 @@ export default function App() {
     const fields = Object.fromEntries(new FormData(form));
     const action = id === undefined ? "add" : isEvent || isNote ? "edit" : "rename";
     setBusy(true);
-    const ok = await change(action + "_" + tab, { ...fields, id });
+    const timing = isEvent ? {
+      time: fields.time ? fields.time + ":00" : null,
+      reminder: fields.time && fields.reminder ? Number(fields.reminder) : null,
+    } : {};
+    const ok = await change(action + "_" + tab, { ...fields, ...timing, id });
     setBusy(false);
     if (ok) {
-      if (id === undefined) { form.reset(); setAdding(false); }
+      if (id === undefined) { form.reset(); setFormVersion(v => v + 1); setAdding(false); }
       else setEditing(active => active === id ? undefined : active);
     }
   }
@@ -151,9 +206,11 @@ export default function App() {
       {(isEvent || isNote) && <textarea autoFocus={isNote && (!!current || widget)} name={isNote ? "text" : "description"} required={isNote}
         aria-label={isNote ? t("заметка","note") : t("описание","description")} placeholder={isNote ? t("текст заметки","note text") : t("описание","description")}
         defaultValue={current && ("text" in current ? current.text : "description" in current ? current.description : "")}/>}
+      {isEvent && <EventTime key={current?.id ?? formVersion} t={t}
+        event={current && "date" in current ? current : undefined}/>}
       <div className="row">
-        {isEvent && <input type="date" name="date" aria-label={t("дата события","event date")} required
-          defaultValue={current && "date" in current ? current.date : ""}/>}
+        {isEvent && <DateField key={current?.id ?? formVersion} t={t}
+          initial={current && "date" in current ? current.date : ""}/>}
         <button className="primary" aria-label={current ? t("сохранить","save") : t("добавить","add")} disabled={busy}>{current ? t("сохранить","save") : <Plus/>}</button>
         {(current || widget) && <button type="button" onClick={() => current ? setEditing(undefined) : setAdding(false)}>{t("отмена","cancel")}</button>}
       </div>
@@ -192,7 +249,7 @@ export default function App() {
     {isEvent && data.events.map(item => <article key={item.id} className={item.past ? "past" : ""}>
       {editing === item.id ? entryForm(item) : <>
       <time dateTime={item.date} className={item.tomorrow ? "urgent" : ""}>
-        {item.tomorrow && t("завтра · ","tomorrow · ")}{item.date.split("-").reverse().join(".")}
+        {item.tomorrow && t("завтра · ","tomorrow · ")}{item.date.split("-").reverse().join(".")} {item.time?.slice(0,5)}
       </time>
       <h2>{item.title}</h2>
       {item.description && <p>{item.description}</p>}
@@ -245,7 +302,7 @@ export default function App() {
               {task.percent}%
             </div>}
             {task.deadline && <time dateTime={task.deadline} className={task.due_soon ? "urgent" : ""}>
-              {t("до","due")} {task.deadline.split("-").reverse().join(".")}
+              {t("до","due")} {task.deadline.split("-").reverse().join(".")} {task.time?.slice(0,5)}
             </time>}
             {actions(id)}
           </>}
